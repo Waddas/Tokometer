@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/Waddas/Tokometer/compare/v1.6.0...v1.7.0) (2026-12-01)
+
+
+### Features
+
+* let Claude Code sessions read usage through a plugin skill ([#31](https://github.com/Waddas/Tokometer/issues/31)) ([4df7f66](https://github.com/Waddas/Tokometer/commit/4df7f661f69c7e5814366dc0f1b7d5012681beac))
+
 ## [1.6.0](https://github.com/Waddas/Tokometer/compare/v1.5.0...v1.6.0) (2026-09-12)
 
 
