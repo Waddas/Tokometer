@@ -107,11 +107,11 @@ fn fit_to_work_area(win: ScreenRect, work_areas: &[ScreenRect]) -> Option<(i32, 
     Some((x, y))
 }
 
-/// Snap the widget into the nearest monitor's work area when its restored
-/// position has stranded it off-screen — the display it was saved on may have
-/// been unplugged or the monitor layout may have changed. The saved position is
-/// left untouched so the widget returns to its original spot if that monitor
-/// comes back.
+/// Snap the widget into the nearest monitor's work area when it has been
+/// stranded off-screen — the display it sat on may have been unplugged or the
+/// monitor layout may have changed. At startup the saved position is left
+/// untouched so the widget returns to its original spot if that monitor comes
+/// back.
 fn ensure_on_screen(win: &tauri::WebviewWindow) {
     let (Ok(pos), Ok(size), Ok(monitors)) = (
         win.outer_position(),
@@ -279,6 +279,21 @@ pub fn run() {
                     }
                 });
             }
+
+            // A monitor unplugged while the app runs can also strand the widget,
+            // and no window event reports monitor changes, so re-check periodically.
+            let screen_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                loop {
+                    tick.tick().await;
+                    if let Some(win) = screen_handle.get_webview_window("main") {
+                        if win.is_visible().unwrap_or(false) {
+                            ensure_on_screen(&win);
+                        }
+                    }
+                }
+            });
 
             poller::spawn(handle);
             update::spawn_background_checks(app.handle().clone());
