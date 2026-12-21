@@ -87,16 +87,20 @@ impl ScreenRect {
     }
 }
 
+/// A monitor's full bounds and its work area (the bounds minus the taskbar,
+/// Dock and menu bar).
+type MonitorRects = (ScreenRect, ScreenRect);
+
 /// Where to place a window so it sits fully inside the nearest monitor's work
-/// area — but only when its current position overlaps none of them. Returns the
-/// clamped top-left in physical pixels, or `None` when the window is still
-/// (partly) visible and should stay where the user put it.
-fn fit_to_work_area(win: ScreenRect, work_areas: &[ScreenRect]) -> Option<(i32, i32)> {
-    if work_areas.iter().any(|a| a.intersects(win)) {
+/// area — but only when its current position overlaps no monitor at all.
+/// Returns the clamped top-left in physical pixels, or `None` when the window
+/// is still (partly) visible and should stay where the user put it.
+fn fit_to_work_area(win: ScreenRect, monitors: &[MonitorRects]) -> Option<(i32, i32)> {
+    if monitors.iter().any(|(bounds, _)| bounds.intersects(win)) {
         return None;
     }
     let (wx, wy) = win.center();
-    let nearest = work_areas.iter().min_by_key(|a| {
+    let nearest = monitors.iter().map(|(_, area)| area).min_by_key(|a| {
         let (ax, ay) = a.center();
         (ax - wx).pow(2) + (ay - wy).pow(2)
     })?;
@@ -107,40 +111,35 @@ fn fit_to_work_area(win: ScreenRect, work_areas: &[ScreenRect]) -> Option<(i32, 
     Some((x, y))
 }
 
-/// Snap the widget into the nearest monitor's work area when its restored
-/// position has stranded it off-screen — the display it was saved on may have
-/// been unplugged or the monitor layout may have changed. The saved position is
-/// left untouched so the widget returns to its original spot if that monitor
-/// comes back.
-fn ensure_on_screen(win: &tauri::WebviewWindow) {
+/// Where to move the widget when it has been stranded off-screen — the display
+/// it sat on may have been unplugged or the monitor layout may have changed.
+fn snap_target(win: &tauri::WebviewWindow) -> Option<tauri::PhysicalPosition<i32>> {
     let (Ok(pos), Ok(size), Ok(monitors)) = (
         win.outer_position(),
         win.outer_size(),
         win.available_monitors(),
     ) else {
-        return;
+        return None;
     };
-    let work_areas: Vec<ScreenRect> = monitors
+    let rect =
+        |position: &tauri::PhysicalPosition<i32>, size: &tauri::PhysicalSize<u32>| ScreenRect {
+            x: position.x,
+            y: position.y,
+            w: size.width as i32,
+            h: size.height as i32,
+        };
+    let monitors: Vec<MonitorRects> = monitors
         .iter()
         .map(|m| {
-            let a = m.work_area();
-            ScreenRect {
-                x: a.position.x,
-                y: a.position.y,
-                w: a.size.width as i32,
-                h: a.size.height as i32,
-            }
+            let area = m.work_area();
+            (
+                rect(m.position(), m.size()),
+                rect(&area.position, &area.size),
+            )
         })
         .collect();
-    let win_rect = ScreenRect {
-        x: pos.x,
-        y: pos.y,
-        w: size.width as i32,
-        h: size.height as i32,
-    };
-    if let Some((x, y)) = fit_to_work_area(win_rect, &work_areas) {
-        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-    }
+    let (x, y) = fit_to_work_area(rect(&pos, &size), &monitors)?;
+    Some(tauri::PhysicalPosition::new(x, y))
 }
 
 pub fn run() {
@@ -213,7 +212,12 @@ pub fn run() {
             match saved_pos {
                 Some(pos) => {
                     let _ = win.set_position(tauri::LogicalPosition::new(pos.x, pos.y));
-                    ensure_on_screen(&win);
+                    // Snapping before the Moved handler is registered leaves the
+                    // saved position untouched, so the widget returns to its
+                    // original spot if that monitor comes back.
+                    if let Some(target) = snap_target(&win) {
+                        let _ = win.set_position(target);
+                    }
                 }
                 None => {
                     let _ = win.center();
@@ -280,6 +284,33 @@ pub fn run() {
                 });
             }
 
+            // A monitor unplugged while the app runs can also strand the widget,
+            // and no window event reports monitor changes, so re-check periodically.
+            // Only snap after several off-screen checks in a row: after wake an
+            // external display can take a few seconds to reappear.
+            let screen_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut misses = 0;
+                loop {
+                    tick.tick().await;
+                    let target = screen_handle
+                        .get_webview_window("main")
+                        .filter(|win| win.is_visible().unwrap_or(false))
+                        .and_then(|win| Some((snap_target(&win)?, win)));
+                    let Some((target, win)) = target else {
+                        misses = 0;
+                        continue;
+                    };
+                    misses += 1;
+                    if misses >= 4 {
+                        let _ = win.set_position(target);
+                        misses = 0;
+                    }
+                }
+            });
+
             poller::spawn(handle);
             update::spawn_background_checks(app.handle().clone());
             Ok(())
@@ -296,15 +327,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_to_work_area, ScreenRect};
+    use super::{fit_to_work_area, MonitorRects, ScreenRect};
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> ScreenRect {
         ScreenRect { x, y, w, h }
     }
 
+    /// A monitor with no taskbar or Dock, so its work area is its full bounds.
+    fn screen(r: ScreenRect) -> MonitorRects {
+        (r, r)
+    }
+
     #[test]
     fn leaves_a_window_that_overlaps_a_work_area() {
-        let areas = [rect(0, 0, 2560, 1440)];
+        let areas = [screen(rect(0, 0, 2560, 1440))];
         // Fully inside.
         assert_eq!(fit_to_work_area(rect(100, 100, 188, 140), &areas), None);
         // Straddling an edge still counts as visible.
@@ -313,7 +349,7 @@ mod tests {
 
     #[test]
     fn snaps_a_fully_offscreen_window_to_the_work_area_edge() {
-        let areas = [rect(0, 0, 2560, 1440)];
+        let areas = [screen(rect(0, 0, 2560, 1440))];
         // Off the left edge: clamp x to the left, keep y.
         assert_eq!(
             fit_to_work_area(rect(-300, 200, 188, 140), &areas),
@@ -330,8 +366,8 @@ mod tests {
     fn picks_the_nearest_monitor_when_several_are_connected() {
         // Regression: a widget saved on a now-unplugged left monitor (negative x)
         // must land on the primary monitor it is closest to, not the far one.
-        let primary = rect(0, 24, 2560, 1368);
-        let right = rect(2560, 24, 2560, 1368);
+        let primary = screen(rect(0, 24, 2560, 1368));
+        let right = screen(rect(2560, 24, 2560, 1368));
         assert_eq!(
             fit_to_work_area(rect(-245, 688, 188, 140), &[primary, right]),
             Some((0, 688))
@@ -340,10 +376,21 @@ mod tests {
 
     #[test]
     fn pins_to_the_corner_when_the_window_is_larger_than_the_area() {
-        let areas = [rect(0, 0, 100, 100)];
+        let areas = [screen(rect(0, 0, 100, 100))];
         assert_eq!(
             fit_to_work_area(rect(-500, -500, 188, 140), &areas),
             Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn leaves_a_window_that_only_shows_over_the_taskbar() {
+        // The work area stops above a 48 px taskbar; the widget's top 30 px
+        // still show over the taskbar band.
+        let monitor = (rect(0, 0, 2560, 1440), rect(0, 0, 2560, 1392));
+        assert_eq!(
+            fit_to_work_area(rect(200, 1410, 188, 140), &[monitor]),
+            None
         );
     }
 
