@@ -11,8 +11,8 @@ use crate::usage::{self, UsageSnapshot};
 pub struct RefreshSignal(pub Arc<Notify>);
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
-/// How often the provider the widget isn't showing is polled, for its status
-/// file and history.
+/// How often the providers the widget isn't showing are polled, for their
+/// status files and history.
 const HIDDEN_POLL_INTERVAL_MS: i64 = 5 * 60_000;
 /// A single failed poll usually self-heals by the next tick, so while good
 /// data is on screen the error state is held back until this many polls in a
@@ -184,18 +184,27 @@ pub fn spawn(app: AppHandle) {
                     crate::tray::refresh(&app);
                 }
             }
-            let mut hidden = app.state::<AppState>().0.lock().unwrap().hidden_provider();
+            let mut hidden = app
+                .state::<AppState>()
+                .0
+                .lock()
+                .unwrap()
+                .background_providers();
+            for unchecked in Provider::ALL {
+                if unchecked != provider && !hidden.contains(&unchecked) {
+                    crate::status_file::remove(&app, unchecked);
+                }
+            }
             let now = usage::now_ms();
-            if hidden.is_none() {
-                crate::status_file::remove(&app, provider.other());
+            if hidden.is_empty() {
                 next_hidden_ms = 0;
             } else if now >= next_hidden_ms {
                 next_hidden_ms = now + HIDDEN_POLL_INTERVAL_MS;
             } else {
-                hidden = None;
+                hidden.clear();
             }
             refreshed = wait_or_refresh(&notify, async {
-                if let Some(hidden) = hidden {
+                for hidden in hidden {
                     poll_hidden(
                         &app,
                         &client,

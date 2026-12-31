@@ -14,6 +14,8 @@ pub enum Provider {
     Codex,
 }
 impl Provider {
+    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -24,12 +26,6 @@ impl Provider {
         match self {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
-        }
-    }
-    pub fn other(self) -> Self {
-        match self {
-            Self::Claude => Self::Codex,
-            Self::Codex => Self::Claude,
         }
     }
 }
@@ -319,9 +315,12 @@ pub struct PersistedState {
     /// Whether a failing usage endpoint may fall back to a minimal (1-token,
     /// quota-consuming) `/v1/messages` probe. On by default.
     pub probe_fallback: bool,
-    /// Whether the provider the widget isn't showing is checked too. On by
+    /// Whether providers the widget isn't showing are checked too. On by
     /// default.
-    pub check_both_providers: bool,
+    pub background_checks: bool,
+    /// Providers the user left out of those checks, so a newly supported one
+    /// is included.
+    pub background_skipped: Vec<Provider>,
     /// Ids of limit windows the user hid; ids the API no longer reports are
     /// kept, so a limit that comes back stays hidden.
     #[serde(default)]
@@ -336,10 +335,17 @@ pub struct PersistedState {
 }
 
 impl PersistedState {
-    /// The provider the widget isn't showing, when it is to be checked too.
-    pub fn hidden_provider(&self) -> Option<Provider> {
-        let hidden = self.provider.other();
-        (self.check_both_providers && self.available_providers.allows(hidden)).then_some(hidden)
+    /// The providers to check besides the one the widget shows.
+    pub fn background_providers(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|&p| {
+                self.background_checks
+                    && p != self.provider
+                    && self.available_providers.allows(p)
+                    && !self.background_skipped.contains(&p)
+            })
+            .collect()
     }
 
     pub fn geometry(&self) -> crate::chrome::Geometry {
@@ -401,7 +407,8 @@ impl Default for PersistedState {
             theme: Theme::default(),
             work_days: all_work_days(),
             probe_fallback: true,
-            check_both_providers: true,
+            background_checks: true,
+            background_skipped: Vec::new(),
             hidden_limits: Vec::new(),
             beta: BetaFeatures::default(),
             dismissed_update: None,
@@ -709,7 +716,8 @@ mod tests {
         // On by default so the app keeps working when the usage endpoint
         // rate-limits; the probe is cheap (1 token) and can be turned off.
         assert!(s.probe_fallback);
-        assert!(s.check_both_providers);
+        assert!(s.background_checks);
+        assert!(s.background_skipped.is_empty());
         // New limits are visible until the user hides them.
         assert!(s.hidden_limits.is_empty());
         assert_eq!(s.beta, BetaFeatures::default());
@@ -717,18 +725,20 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_provider_is_checked_only_when_set_up_and_allowed() {
+    fn background_checks_cover_chosen_providers_that_are_set_up_and_not_shown() {
         let mut s = PersistedState::default();
-        assert_eq!(s.hidden_provider(), None);
+        assert!(s.background_providers().is_empty());
         s.available_providers = ProviderAvailability {
             claude: true,
             codex: true,
         };
-        assert_eq!(s.hidden_provider(), Some(Provider::Codex));
+        assert_eq!(s.background_providers(), [Provider::Codex]);
+        s.background_skipped = vec![Provider::Codex];
+        assert!(s.background_providers().is_empty());
         s.provider = Provider::Codex;
-        assert_eq!(s.hidden_provider(), Some(Provider::Claude));
-        s.check_both_providers = false;
-        assert_eq!(s.hidden_provider(), None);
+        assert_eq!(s.background_providers(), [Provider::Claude]);
+        s.background_checks = false;
+        assert!(s.background_providers().is_empty());
     }
 
     #[test]
@@ -758,7 +768,8 @@ mod tests {
             theme: Theme::Paper,
             work_days: [true, false, true, true, true, true, false],
             probe_fallback: true,
-            check_both_providers: false,
+            background_checks: false,
+            background_skipped: vec![Provider::Codex],
             hidden_limits: vec!["weekly_scoped:fable".into()],
             beta: BetaFeatures::default(),
             dismissed_update: Some("1.4.0".into()),
@@ -778,7 +789,8 @@ mod tests {
         assert_eq!(back.theme, original.theme);
         assert_eq!(back.work_days, original.work_days);
         assert_eq!(back.probe_fallback, original.probe_fallback);
-        assert_eq!(back.check_both_providers, original.check_both_providers);
+        assert_eq!(back.background_checks, original.background_checks);
+        assert_eq!(back.background_skipped, original.background_skipped);
         assert_eq!(back.window.unwrap().x, 12.0);
     }
 

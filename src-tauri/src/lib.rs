@@ -173,7 +173,7 @@ pub fn run() {
             commands::set_work_days,
             commands::set_hidden_limits,
             commands::set_probe_fallback,
-            commands::set_check_both_providers,
+            commands::set_background_checks,
             commands::set_beta,
             commands::resize_widget,
             commands::toggle_visibility,
