@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/Waddas/Tokometer/compare/v1.7.0...v1.8.0) (2026-12-31)
+
+
+### Features
+
+* check Claude and Codex usage in the background ([#34](https://github.com/Waddas/Tokometer/issues/34)) ([bad0dfe](https://github.com/Waddas/Tokometer/commit/bad0dfee69e748bd4c2abc0567bd3b6fd19a859e))
+
 ## [1.7.0](https://github.com/Waddas/Tokometer/compare/v1.6.0...v1.7.0) (2026-12-21)
 
 
