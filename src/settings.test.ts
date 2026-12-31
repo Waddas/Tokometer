@@ -7,12 +7,13 @@ const callbacks = vi.hoisted(() => ({
   usage: (_: UsageSnapshot) => {},
   setProvider: vi.fn(),
   setControlSides: vi.fn(),
+  setCheckBothProviders: vi.fn(),
 }));
 const initial: AppStateSnapshot = {
   controlsSide: "top", providersSide: "right",
   provider: "claude", pin: false, layout: "mascot-left", size: "small", customScale: null,
   mascot: "clawd", trayStyle: "ring", theme: "paper", workDays: Array(7).fill(true),
-  probeFallback: true, hiddenLimits: [], beta: {}, lastUsage: null,
+  probeFallback: true, checkBothProviders: true, hiddenLimits: [], beta: {}, lastUsage: null,
 };
 
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.5.0" }));
@@ -23,6 +24,7 @@ vi.mock("./api", async (importOriginal) => ({
   getAutostart: async () => false,
   setProvider: callbacks.setProvider,
   setControlSides: callbacks.setControlSides,
+  setCheckBothProviders: callbacks.setCheckBothProviders,
   onStateChange: async (cb: typeof callbacks.state) => { callbacks.state = cb; },
   onUsage: async (cb: typeof callbacks.usage) => { callbacks.usage = cb; },
   onUpdatePhase: async () => {},
@@ -39,6 +41,12 @@ it("switches providers through IPC, hides the Claude probe, and rejects late Cla
   expect(callbacks.setControlSides).toHaveBeenLastCalledWith("right", "right");
   document.querySelectorAll<HTMLButtonElement>("#opt-providers-side button")[3].click();
   expect(callbacks.setControlSides).toHaveBeenLastCalledWith("right", "bottom");
+  const both = document.getElementById("check-both") as HTMLInputElement;
+  expect(both.checked).toBe(true);
+  both.click();
+  expect(callbacks.setCheckBothProviders).toHaveBeenLastCalledWith(false);
+  callbacks.state({ ...initial, checkBothProviders: false, visible: true });
+  expect(both.checked).toBe(false);
   const codex = document.querySelectorAll<HTMLButtonElement>("#opt-provider button")[1];
   codex.click();
   expect(codex.disabled).toBe(true);

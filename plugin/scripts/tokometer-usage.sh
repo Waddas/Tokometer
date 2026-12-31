@@ -49,7 +49,7 @@ $(candidates)
 EOF
 
 if [ -z "$file" ]; then
-  echo "No current Claude usage from Tokometer. Tokometer may not be running, may have no Claude login to read, or has not read usage in the last $((MAX_AGE_S / 60)) minutes."
+  echo "No current Claude usage from Tokometer. Tokometer may not be running, may have no Claude login to read, may be set to check only Codex, or has not read usage in the last $((MAX_AGE_S / 60)) minutes."
   exit 0
 fi
 # Undo JSON escapes (\" and \\).

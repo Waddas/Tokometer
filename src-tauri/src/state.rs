@@ -319,6 +319,9 @@ pub struct PersistedState {
     /// Whether a failing usage endpoint may fall back to a minimal (1-token,
     /// quota-consuming) `/v1/messages` probe. On by default.
     pub probe_fallback: bool,
+    /// Whether the provider the widget isn't showing is checked too. On by
+    /// default.
+    pub check_both_providers: bool,
     /// Ids of limit windows the user hid; ids the API no longer reports are
     /// kept, so a limit that comes back stays hidden.
     #[serde(default)]
@@ -333,6 +336,12 @@ pub struct PersistedState {
 }
 
 impl PersistedState {
+    /// The provider the widget isn't showing, when it is to be checked too.
+    pub fn hidden_provider(&self) -> Option<Provider> {
+        let hidden = self.provider.other();
+        (self.check_both_providers && self.available_providers.allows(hidden)).then_some(hidden)
+    }
+
     pub fn geometry(&self) -> crate::chrome::Geometry {
         crate::chrome::Geometry::with_providers(
             self.layout,
@@ -392,6 +401,7 @@ impl Default for PersistedState {
             theme: Theme::default(),
             work_days: all_work_days(),
             probe_fallback: true,
+            check_both_providers: true,
             hidden_limits: Vec::new(),
             beta: BetaFeatures::default(),
             dismissed_update: None,
@@ -699,10 +709,26 @@ mod tests {
         // On by default so the app keeps working when the usage endpoint
         // rate-limits; the probe is cheap (1 token) and can be turned off.
         assert!(s.probe_fallback);
+        assert!(s.check_both_providers);
         // New limits are visible until the user hides them.
         assert!(s.hidden_limits.is_empty());
         assert_eq!(s.beta, BetaFeatures::default());
         assert!(s.last_usage.is_none());
+    }
+
+    #[test]
+    fn the_hidden_provider_is_checked_only_when_set_up_and_allowed() {
+        let mut s = PersistedState::default();
+        assert_eq!(s.hidden_provider(), None);
+        s.available_providers = ProviderAvailability {
+            claude: true,
+            codex: true,
+        };
+        assert_eq!(s.hidden_provider(), Some(Provider::Codex));
+        s.provider = Provider::Codex;
+        assert_eq!(s.hidden_provider(), Some(Provider::Claude));
+        s.check_both_providers = false;
+        assert_eq!(s.hidden_provider(), None);
     }
 
     #[test]
@@ -732,6 +758,7 @@ mod tests {
             theme: Theme::Paper,
             work_days: [true, false, true, true, true, true, false],
             probe_fallback: true,
+            check_both_providers: false,
             hidden_limits: vec!["weekly_scoped:fable".into()],
             beta: BetaFeatures::default(),
             dismissed_update: Some("1.4.0".into()),
@@ -751,6 +778,7 @@ mod tests {
         assert_eq!(back.theme, original.theme);
         assert_eq!(back.work_days, original.work_days);
         assert_eq!(back.probe_fallback, original.probe_fallback);
+        assert_eq!(back.check_both_providers, original.check_both_providers);
         assert_eq!(back.window.unwrap().x, 12.0);
     }
 

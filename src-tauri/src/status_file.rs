@@ -254,7 +254,7 @@ pub fn write(app: &AppHandle, status: &StatusFile) {
     }
 }
 
-/// For a provider that is no longer set up on this computer.
+/// For a provider that is no longer checked.
 pub fn remove(app: &AppHandle, provider: Provider) {
     if let Some(path) = path(app, provider) {
         let _ = std::fs::remove_file(path);

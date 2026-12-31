@@ -151,6 +151,7 @@ const sizeHint = document.getElementById("size-hint")!;
 const pinBox = document.getElementById("pin") as HTMLInputElement;
 const autostartBox = document.getElementById("autostart") as HTMLInputElement;
 const probeBox = document.getElementById("probe") as HTMLInputElement;
+const bothBox = document.getElementById("check-both") as HTMLInputElement;
 
 pinBox.addEventListener("change", () => void api.setPin(pinBox.checked));
 autostartBox.addEventListener(
@@ -158,6 +159,7 @@ autostartBox.addEventListener(
   () => void api.setAutostart(autostartBox.checked).then((on) => (autostartBox.checked = on)),
 );
 probeBox.addEventListener("change", () => void api.setProbeFallback(probeBox.checked));
+bothBox.addEventListener("change", () => void api.setCheckBothProviders(bothBox.checked));
 
 /* ---- work days: independent toggles, sent as the whole Sun..Sat array ---- */
 let workDays = [true, true, true, true, true, true, true];
@@ -256,6 +258,7 @@ function render(prefs: api.Preferences) {
   markTray(prefs.trayStyle);
   pinBox.checked = prefs.pin;
   probeBox.checked = prefs.probeFallback;
+  bothBox.checked = prefs.checkBothProviders;
   workDays = [...prefs.workDays];
   for (const [day, { label, input }] of dayBoxes) {
     input.checked = prefs.workDays[day];

@@ -110,6 +110,8 @@ export interface Preferences {
   workDays: boolean[];
   /** Whether a failing usage endpoint may fall back to the 1-token probe. */
   probeFallback: boolean;
+  /** Whether the provider the widget isn't showing is checked too. */
+  checkBothProviders: boolean;
   /** Ids of limit windows the user hid; they get no tile. */
   hiddenLimits: string[];
   beta: BetaFeatures;
@@ -138,6 +140,8 @@ export const setWorkDays = (days: boolean[]) => invoke<void>("set_work_days", { 
 export const setHiddenLimits = (ids: string[]) => invoke<void>("set_hidden_limits", { ids });
 export const setProbeFallback = (enabled: boolean) =>
   invoke<void>("set_probe_fallback", { enabled });
+export const setCheckBothProviders = (enabled: boolean) =>
+  invoke<void>("set_check_both_providers", { enabled });
 export const setBeta = (beta: BetaFeatures) => invoke<void>("set_beta", { beta });
 /** Size the widget for a logical width, height locked to the layout's aspect
  * ratio; `commit` persists the resulting free-resize scale. */

@@ -184,18 +184,18 @@ pub fn spawn(app: AppHandle) {
                     crate::tray::refresh(&app);
                 }
             }
-            let hidden = provider.other();
+            let mut hidden = app.state::<AppState>().0.lock().unwrap().hidden_provider();
             let now = usage::now_ms();
-            let mut hidden_due = false;
-            if !is_available(&app, hidden) {
-                crate::status_file::remove(&app, hidden);
+            if hidden.is_none() {
+                crate::status_file::remove(&app, provider.other());
                 next_hidden_ms = 0;
             } else if now >= next_hidden_ms {
-                hidden_due = true;
                 next_hidden_ms = now + HIDDEN_POLL_INTERVAL_MS;
+            } else {
+                hidden = None;
             }
             refreshed = wait_or_refresh(&notify, async {
-                if hidden_due {
+                if let Some(hidden) = hidden {
                     poll_hidden(
                         &app,
                         &client,
@@ -315,12 +315,6 @@ fn record(app: &AppHandle, snapshot: &UsageSnapshot) -> (crate::status_file::Sta
     let now = usage::now_ms();
     let recorded = crate::history::record(&mut samples, snapshot, now);
     (crate::status_file::build(snapshot, &samples, now), recorded)
-}
-
-fn is_available(app: &AppHandle, provider: Provider) -> bool {
-    let state = app.state::<AppState>();
-    let s = state.0.lock().unwrap();
-    s.available_providers.allows(provider)
 }
 
 fn publish_availability(app: &AppHandle, provider: Provider, available: bool) {

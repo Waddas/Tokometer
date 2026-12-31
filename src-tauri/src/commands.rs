@@ -24,6 +24,7 @@ pub fn get_state(state: State<'_, AppState>) -> serde_json::Value {
         "theme": s.theme,
         "workDays": s.work_days,
         "probeFallback": s.probe_fallback,
+        "checkBothProviders": s.check_both_providers,
         "hiddenLimits": s.hidden_limits,
         "beta": s.beta,
         "lastUsage": s.last_usage,
@@ -136,6 +137,17 @@ pub fn set_hidden_limits(app: AppHandle, ids: Vec<String>) {
 #[tauri::command]
 pub fn set_probe_fallback(app: AppHandle, enabled: bool) {
     app.state::<AppState>().0.lock().unwrap().probe_fallback = enabled;
+    crate::state::save(&app);
+    crate::tray::emit_state(&app);
+}
+
+#[tauri::command]
+pub fn set_check_both_providers(app: AppHandle, enabled: bool) {
+    app.state::<AppState>()
+        .0
+        .lock()
+        .unwrap()
+        .check_both_providers = enabled;
     crate::state::save(&app);
     crate::tray::emit_state(&app);
 }

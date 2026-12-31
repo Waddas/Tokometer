@@ -185,6 +185,7 @@ pub fn emit_state(app: &AppHandle) {
             "theme": s.theme,
             "workDays": s.work_days,
             "probeFallback": s.probe_fallback,
+            "checkBothProviders": s.check_both_providers,
             "hiddenLimits": s.hidden_limits,
             "beta": s.beta,
             "visible": visible,
