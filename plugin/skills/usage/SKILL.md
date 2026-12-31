@@ -17,5 +17,5 @@ A second line gives the overall level (ok, warn, critical) and how old the readi
 
 - **Report it plainly.** Give the numbers and reset times; don't guess at usage the output doesn't show.
 - **It's information.** Don't change the plan because of it unless the user or your instructions say to.
-- **No reading** means Tokometer isn't running, is showing Codex, or hasn't read usage recently. Say so; don't
-  look for usage elsewhere.
+- **No reading** means Tokometer isn't running, has no Claude login to read, is set not to check
+  Claude, or hasn't read usage recently. Say so; don't look for usage elsewhere.

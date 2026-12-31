@@ -11,6 +11,10 @@ import { applyTheme, restoreTheme, THEMES } from "./theme";
 
 restoreTheme();
 
+const PROVIDERS: [api.Provider, string][] = [
+  ["claude", "Claude"],
+  ["codex", "Codex"],
+];
 const LAYOUTS: [api.Layout, string][] = [
   ["mascot-left", "Display left"],
   ["mascot-right", "Display right"],
@@ -70,7 +74,7 @@ function optionGroup<T extends string>(
   };
 }
 
-const markProvider = optionGroup<api.Provider>("opt-provider", [["claude", "Claude"], ["codex", "Codex"]], (p) => void api.setProvider(p));
+const markProvider = optionGroup<api.Provider>("opt-provider", PROVIDERS, (p) => void api.setProvider(p));
 let provider: api.Provider = "claude";
 const providerHint = document.getElementById("provider-hint")!;
 const providerStatus = document.getElementById("provider-status")!;
@@ -158,6 +162,47 @@ autostartBox.addEventListener(
   () => void api.setAutostart(autostartBox.checked).then((on) => (autostartBox.checked = on)),
 );
 probeBox.addEventListener("change", () => void api.setProbeFallback(probeBox.checked));
+
+/* ---- background checks: a switch, and one toggle per provider while it is
+ * on. Sent as the ones left out, so a newly supported provider arrives
+ * checked. ---- */
+const backgroundBox = document.getElementById("background") as HTMLInputElement;
+const backgroundProviders = document.getElementById("background-providers")!;
+let backgroundSkipped: api.Provider[] = [];
+
+const saveBackground = () =>
+  void api.setBackgroundChecks(backgroundBox.checked, backgroundSkipped);
+backgroundBox.addEventListener("change", () => {
+  backgroundProviders.hidden = !backgroundBox.checked;
+  saveBackground();
+});
+
+function renderBackground(prefs: api.Preferences) {
+  backgroundBox.checked = prefs.backgroundChecks;
+  backgroundSkipped = [...prefs.backgroundSkipped];
+  backgroundProviders.hidden = !prefs.backgroundChecks;
+  for (const [id, { label, input }] of backgroundBoxes) {
+    input.checked = !backgroundSkipped.includes(id);
+    label.classList.toggle("on", input.checked);
+  }
+}
+
+const backgroundBoxes = new Map<api.Provider, { label: HTMLLabelElement; input: HTMLInputElement }>();
+for (const [id, name] of PROVIDERS) {
+  const label = document.createElement("label");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  label.append(input, name);
+  input.addEventListener("change", () => {
+    backgroundSkipped = input.checked
+      ? backgroundSkipped.filter((p) => p !== id)
+      : [...backgroundSkipped, id];
+    label.classList.toggle("on", input.checked);
+    saveBackground();
+  });
+  backgroundBoxes.set(id, { label, input });
+  backgroundProviders.appendChild(label);
+}
 
 /* ---- work days: independent toggles, sent as the whole Sun..Sat array ---- */
 let workDays = [true, true, true, true, true, true, true];
@@ -256,6 +301,7 @@ function render(prefs: api.Preferences) {
   markTray(prefs.trayStyle);
   pinBox.checked = prefs.pin;
   probeBox.checked = prefs.probeFallback;
+  renderBackground(prefs);
   workDays = [...prefs.workDays];
   for (const [day, { label, input }] of dayBoxes) {
     input.checked = prefs.workDays[day];

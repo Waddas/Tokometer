@@ -7,12 +7,13 @@ const callbacks = vi.hoisted(() => ({
   usage: (_: UsageSnapshot) => {},
   setProvider: vi.fn(),
   setControlSides: vi.fn(),
+  setBackgroundChecks: vi.fn(),
 }));
 const initial: AppStateSnapshot = {
   controlsSide: "top", providersSide: "right",
   provider: "claude", pin: false, layout: "mascot-left", size: "small", customScale: null,
   mascot: "clawd", trayStyle: "ring", theme: "paper", workDays: Array(7).fill(true),
-  probeFallback: true, hiddenLimits: [], beta: {}, lastUsage: null,
+  probeFallback: true, backgroundChecks: true, backgroundSkipped: [], hiddenLimits: [], beta: {}, lastUsage: null,
 };
 
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.5.0" }));
@@ -23,6 +24,7 @@ vi.mock("./api", async (importOriginal) => ({
   getAutostart: async () => false,
   setProvider: callbacks.setProvider,
   setControlSides: callbacks.setControlSides,
+  setBackgroundChecks: callbacks.setBackgroundChecks,
   onStateChange: async (cb: typeof callbacks.state) => { callbacks.state = cb; },
   onUsage: async (cb: typeof callbacks.usage) => { callbacks.usage = cb; },
   onUpdatePhase: async () => {},
@@ -39,6 +41,21 @@ it("switches providers through IPC, hides the Claude probe, and rejects late Cla
   expect(callbacks.setControlSides).toHaveBeenLastCalledWith("right", "right");
   document.querySelectorAll<HTMLButtonElement>("#opt-providers-side button")[3].click();
   expect(callbacks.setControlSides).toHaveBeenLastCalledWith("right", "bottom");
+  const background = document.getElementById("background") as HTMLInputElement;
+  const chips = document.getElementById("background-providers")!;
+  const [claudeChip, codexChip] = chips.querySelectorAll("input");
+  expect([background, claudeChip, codexChip].map((box) => box.checked)).toEqual([true, true, true]);
+  codexChip.click();
+  expect(callbacks.setBackgroundChecks).toHaveBeenLastCalledWith(true, ["codex"]);
+  claudeChip.click();
+  codexChip.click();
+  expect(callbacks.setBackgroundChecks).toHaveBeenLastCalledWith(true, ["claude"]);
+  background.click();
+  expect(callbacks.setBackgroundChecks).toHaveBeenLastCalledWith(false, ["claude"]);
+  expect(chips.hidden).toBe(true);
+  callbacks.state({ ...initial, backgroundSkipped: ["codex"], visible: true });
+  expect(chips.hidden).toBe(false);
+  expect([background, claudeChip, codexChip].map((box) => box.checked)).toEqual([true, true, false]);
   const codex = document.querySelectorAll<HTMLButtonElement>("#opt-provider button")[1];
   codex.click();
   expect(codex.disabled).toBe(true);

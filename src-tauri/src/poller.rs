@@ -1,14 +1,19 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 
+use crate::state::{AppState, Provider};
 use crate::usage::{self, UsageSnapshot};
 
 /// Wakes the poll loop early for an immediate refresh (tray "Refresh now" / UI button).
 pub struct RefreshSignal(pub Arc<Notify>);
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the providers the widget isn't showing are polled, for their
+/// status files and history.
+const HIDDEN_POLL_INTERVAL_MS: i64 = 5 * 60_000;
 /// A single failed poll usually self-heals by the next tick, so while good
 /// data is on screen the error state is held back until this many polls in a
 /// row have failed. With nothing good to show, an error surfaces immediately.
@@ -43,69 +48,44 @@ pub fn spawn(app: AppHandle) {
             .expect("failed to build http client");
         let mut last_probe_ms: i64 = 0;
         let mut consecutive_failures: u32 = 0;
-        let mut rate_limited_polls: u32 = 0;
-        let mut next_oauth_ms: i64 = 0;
+        let mut claude_backoff = ClaudeBackoff::default();
         let mut last_revision = u64::MAX;
         // Separate from Claude's schedule: manual refresh and provider switching
         // must not bypass a Codex server cooldown for the same account.
-        let mut codex_cooldown: Option<(String, i64, u32)> = None;
+        let mut codex_cooldown: CodexCooldown = None;
+        let mut next_hidden_ms: i64 = 0;
+        let mut refreshed = false;
+        crate::status_file::remove_misnamed(&app);
         loop {
             // Provider visibility reflects local use, independent of API health.
-            publish_availability(
-                &app,
-                crate::state::Provider::Claude,
-                crate::credentials::is_present(),
-            );
-            publish_availability(
-                &app,
-                crate::state::Provider::Codex,
-                crate::codex::is_present(),
-            );
+            publish_availability(&app, Provider::Claude, crate::credentials::is_present());
+            publish_availability(&app, Provider::Codex, crate::codex::is_present());
             let (provider, revision, probe_enabled) = {
-                let state = app.state::<crate::state::AppState>();
+                let state = app.state::<AppState>();
                 let s = state.0.lock().unwrap();
                 (s.provider, s.provider_revision, s.probe_fallback)
             };
-            if revision != last_revision {
+            let now = usage::now_ms();
+            let switched = revision != last_revision;
+            claude_backoff.wake(provider, switched, std::mem::take(&mut refreshed));
+            if switched {
+                if last_revision != u64::MAX {
+                    // The provider now hidden was on screen until this switch.
+                    next_hidden_ms = now + HIDDEN_POLL_INTERVAL_MS;
+                }
                 last_revision = revision;
                 consecutive_failures = 0;
-                rate_limited_polls = 0;
-                next_oauth_ms = 0;
             }
-            let now = usage::now_ms();
-            let try_oauth = now >= next_oauth_ms;
+            let try_oauth = claude_backoff.due(now);
             let outcome = match provider {
-                crate::state::Provider::Claude => {
+                Provider::Claude => {
                     let probe_allowed =
                         probe_enabled && now - last_probe_ms >= PROBE_MIN_INTERVAL_MS;
                     poll_once(&client, try_oauth, probe_allowed).await
                 }
-                crate::state::Provider::Codex => {
-                    let cooldown = codex_cooldown
-                        .as_ref()
-                        .map(|(scope, at, _)| (scope.as_str(), *at));
-                    match crate::codex::poll(&client, cooldown).await {
-                        Some(mut result) => {
-                            let count = codex_cooldown
-                                .as_ref()
-                                .filter(|(scope, _, _)| scope == &result.snapshot.scope)
-                                .map_or(0, |(_, _, count)| *count);
-                            if result.rate_limited {
-                                let count = count.saturating_add(1);
-                                let now = usage::now_ms();
-                                let deadline =
-                                    codex_retry_deadline(count, now, result.snapshot.retry_at);
-                                result.snapshot.retry_at = Some(deadline);
-                                codex_cooldown =
-                                    Some((result.snapshot.scope.clone(), deadline, count));
-                            } else if let Some(deadline) = result.snapshot.retry_at {
-                                codex_cooldown = Some((result.snapshot.scope.clone(), deadline, 0));
-                            } else if codex_cooldown
-                                .as_ref()
-                                .is_some_and(|(scope, _, _)| scope == &result.snapshot.scope)
-                            {
-                                codex_cooldown = None;
-                            }
+                Provider::Codex => {
+                    match poll_codex(&client, &mut codex_cooldown).await {
+                        Some(result) => {
                             let mut outcome = PollOutcome::done(result.snapshot, false, false);
                             outcome.transient = result.transient;
                             outcome
@@ -115,7 +95,7 @@ pub fn spawn(app: AppHandle) {
                             // leaving the widget stuck on "Loading" until the next request.
                             let snapshot =
                                 codex_cooldown.as_ref().and_then(|(scope, deadline, _)| {
-                                    let state = app.state::<crate::state::AppState>();
+                                    let state = app.state::<AppState>();
                                     let s = state.0.lock().unwrap();
                                     if s.last_usage
                                         .as_ref()
@@ -142,7 +122,7 @@ pub fn spawn(app: AppHandle) {
             };
             // A provider change invalidates the result; keep any account-specific Codex cooldown.
             if !app
-                .state::<crate::state::AppState>()
+                .state::<AppState>()
                 .0
                 .lock()
                 .unwrap()
@@ -153,19 +133,12 @@ pub fn spawn(app: AppHandle) {
             if outcome.probed {
                 last_probe_ms = usage::now_ms();
             }
-            if try_oauth && provider == crate::state::Provider::Claude {
-                if outcome.oauth_rate_limited {
-                    rate_limited_polls += 1;
-                    next_oauth_ms =
-                        usage::now_ms() + backoff_ms(rate_limited_polls, usage::now_ms());
-                } else {
-                    rate_limited_polls = 0;
-                    next_oauth_ms = 0;
-                }
+            if try_oauth && provider == Provider::Claude {
+                claude_backoff.record(outcome.oauth_rate_limited, usage::now_ms());
             }
             if let Some(mut snapshot) = outcome.snapshot {
                 let (status, recorded) = {
-                    let state = app.state::<crate::state::AppState>();
+                    let state = app.state::<AppState>();
                     let mut s = state.0.lock().unwrap();
                     if !s.accepts_poll(provider, revision) {
                         continue;
@@ -186,7 +159,7 @@ pub fn spawn(app: AppHandle) {
                         && consecutive_failures < ERROR_GRACE_POLLS
                         && same_account.is_some_and(|p| p.status == "ok")
                         // Authentication errors should immediately give actionable guidance.
-                        && provider == crate::state::Provider::Claude;
+                        && provider == Provider::Claude;
                     if hold_error {
                         (None, false)
                     } else {
@@ -196,11 +169,7 @@ pub fn spawn(app: AppHandle) {
                                 codex_grace(&snapshot, outcome.transient, consecutive_failures);
                         }
                         s.last_usage = Some(snapshot.clone());
-                        let log = app.state::<crate::history::HistoryLog>();
-                        let mut samples = log.0.lock().unwrap();
-                        let now = usage::now_ms();
-                        let recorded = crate::history::record(&mut samples, &snapshot, now);
-                        let status = crate::status_file::build(&snapshot, &samples, now);
+                        let (status, recorded) = record(&app, &snapshot);
                         let _ = app.emit("usage://update", &snapshot);
                         (Some(status), recorded)
                     }
@@ -215,16 +184,151 @@ pub fn spawn(app: AppHandle) {
                     crate::tray::refresh(&app);
                 }
             }
-            if wait_or_refresh(&notify).await {
-                next_oauth_ms = 0;
+            let mut hidden = app
+                .state::<AppState>()
+                .0
+                .lock()
+                .unwrap()
+                .background_providers();
+            for unchecked in Provider::ALL {
+                if unchecked != provider && !hidden.contains(&unchecked) {
+                    crate::status_file::remove(&app, unchecked);
+                }
             }
+            let now = usage::now_ms();
+            if hidden.is_empty() {
+                next_hidden_ms = 0;
+            } else if now >= next_hidden_ms {
+                next_hidden_ms = now + HIDDEN_POLL_INTERVAL_MS;
+            } else {
+                hidden.clear();
+            }
+            refreshed = wait_or_refresh(&notify, async {
+                for hidden in hidden {
+                    poll_hidden(
+                        &app,
+                        &client,
+                        hidden,
+                        &mut claude_backoff,
+                        &mut codex_cooldown,
+                    )
+                    .await;
+                }
+            })
+            .await;
         }
     });
 }
 
-fn publish_availability(app: &AppHandle, provider: crate::state::Provider, available: bool) {
+/// Retry schedule for Claude's usage endpoint.
+#[derive(Default)]
+struct ClaudeBackoff {
+    rate_limited_polls: u32,
+    next_oauth_ms: i64,
+}
+
+impl ClaudeBackoff {
+    /// Switching to Claude, or refreshing while it is shown, retries at once.
+    /// While Codex is shown, Claude's schedule stands.
+    fn wake(&mut self, shown: Provider, switched: bool, refreshed: bool) {
+        if shown != Provider::Claude {
+            return;
+        }
+        if switched {
+            *self = Self::default();
+        } else if refreshed {
+            self.next_oauth_ms = 0;
+        }
+    }
+
+    fn due(&self, now: i64) -> bool {
+        now >= self.next_oauth_ms
+    }
+
+    fn record(&mut self, rate_limited: bool, now: i64) {
+        if rate_limited {
+            self.rate_limited_polls += 1;
+            self.next_oauth_ms = now + backoff_ms(self.rate_limited_polls, now);
+        } else {
+            *self = Self::default();
+        }
+    }
+}
+
+/// The Codex account that must not be polled, until when (epoch ms), and its
+/// consecutive rate-limited polls.
+type CodexCooldown = Option<(String, i64, u32)>;
+
+/// Polls Codex and keeps its cooldown; `None` while that is running.
+async fn poll_codex(
+    client: &reqwest::Client,
+    cooldown: &mut CodexCooldown,
+) -> Option<crate::codex::PollResult> {
+    let paused = cooldown
+        .as_ref()
+        .map(|(scope, at, _)| (scope.as_str(), *at));
+    let mut result = crate::codex::poll(client, paused).await?;
+    let same_account = cooldown
+        .as_ref()
+        .filter(|(scope, _, _)| scope == &result.snapshot.scope);
+    if result.rate_limited {
+        let count = same_account.map_or(0, |(_, _, n)| *n).saturating_add(1);
+        let deadline = codex_retry_deadline(count, usage::now_ms(), result.snapshot.retry_at);
+        result.snapshot.retry_at = Some(deadline);
+        *cooldown = Some((result.snapshot.scope.clone(), deadline, count));
+    } else if let Some(deadline) = result.snapshot.retry_at {
+        *cooldown = Some((result.snapshot.scope.clone(), deadline, 0));
+    } else if same_account.is_some() {
+        *cooldown = None;
+    }
+    Some(result)
+}
+
+/// Polls the provider the widget isn't showing, for its status file and
+/// history. Never uses Claude's quota-consuming probe. A failure changes
+/// nothing: readers go by the age of the last reading.
+async fn poll_hidden(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    provider: Provider,
+    claude_backoff: &mut ClaudeBackoff,
+    codex_cooldown: &mut CodexCooldown,
+) {
+    let snapshot = match provider {
+        Provider::Claude => {
+            if !claude_backoff.due(usage::now_ms()) {
+                return;
+            }
+            let outcome = poll_once(client, true, false).await;
+            claude_backoff.record(outcome.oauth_rate_limited, usage::now_ms());
+            outcome.snapshot
+        }
+        Provider::Codex => poll_codex(client, codex_cooldown)
+            .await
+            .map(|result| result.snapshot),
+    };
+    let Some(snapshot) = snapshot.filter(|s| s.status == "ok") else {
+        return;
+    };
+    let (status, recorded) = record(app, &snapshot);
+    crate::status_file::write(app, &status);
+    if recorded {
+        crate::history::save(app);
+    }
+}
+
+/// Adds a reading to the history; its status file, and whether it was added.
+fn record(app: &AppHandle, snapshot: &UsageSnapshot) -> (crate::status_file::StatusFile, bool) {
+    let log = app.state::<crate::history::HistoryLog>();
+    let mut samples = log.0.lock().unwrap();
+    let now = usage::now_ms();
+    let recorded = crate::history::record(&mut samples, snapshot, now);
+    (crate::status_file::build(snapshot, &samples, now), recorded)
+}
+
+fn publish_availability(app: &AppHandle, provider: Provider, available: bool) {
     let updated = {
-        let state = app.state::<crate::state::AppState>();
+        let state = app.state::<AppState>();
         let mut s = state.0.lock().unwrap();
         s.available_providers
             .update(provider, available)
@@ -267,7 +371,7 @@ fn codex_retry_deadline(count: u32, now: i64, server: Option<i64>) -> i64 {
 }
 
 fn codex_grace(snapshot: &UsageSnapshot, transient: bool, failures: u32) -> bool {
-    snapshot.provider == crate::state::Provider::Codex
+    snapshot.provider == Provider::Codex
         && snapshot.status != "ok"
         && transient
         && snapshot.retry_at.is_none()
@@ -278,12 +382,18 @@ fn codex_grace(snapshot: &UsageSnapshot, transient: bool, failures: u32) -> bool
             .is_some_and(|at| usage::now_ms().saturating_sub(at) < 5 * 60_000)
 }
 
-/// Sleep one poll interval; returns true when woken early by a manual
-/// refresh. Codex still honors its account cooldown when woken early.
-async fn wait_or_refresh(notify: &Notify) -> bool {
-    tokio::time::timeout(POLL_INTERVAL, notify.notified())
-        .await
-        .is_ok()
+/// Sleep one poll interval while `hidden_poll` runs; returns true when woken
+/// early by a manual refresh or a provider switch. The end of the sleep drops
+/// an unfinished `hidden_poll`, so it never delays the provider shown. Codex
+/// still honors its account cooldown when woken early.
+async fn wait_or_refresh(notify: &Notify, hidden_poll: impl Future<Output = ()>) -> bool {
+    let wait = tokio::time::timeout(POLL_INTERVAL, notify.notified());
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        woken = &mut wait => woken.is_ok(),
+        () = hidden_poll => wait.await.is_ok(),
+    }
 }
 
 enum OauthError {
@@ -421,6 +531,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_waits_longer_after_each_rate_limit_until_one_poll_is_not_limited() {
+        let mut backoff = ClaudeBackoff::default();
+        assert!(backoff.due(0));
+        backoff.record(true, 0);
+        assert!(!backoff.due(BACKOFF_STEPS_MS[0] - 1));
+        assert!(backoff.due(BACKOFF_STEPS_MS[0]));
+        backoff.record(true, 0);
+        assert!(!backoff.due(BACKOFF_STEPS_MS[1] - 1));
+        backoff.record(false, 0);
+        assert!(backoff.due(0));
+        backoff.record(true, 0);
+        assert!(backoff.due(BACKOFF_STEPS_MS[0]));
+    }
+
+    #[test]
+    fn claude_backoff_is_only_cut_short_while_claude_is_shown() {
+        let limited = || {
+            let mut backoff = ClaudeBackoff::default();
+            backoff.record(true, 0);
+            backoff.record(true, 0);
+            backoff
+        };
+        let mut backoff = limited();
+        backoff.wake(Provider::Codex, true, true);
+        backoff.wake(Provider::Codex, false, true);
+        backoff.wake(Provider::Claude, false, false);
+        assert!(!backoff.due(BACKOFF_STEPS_MS[1] - 1));
+
+        backoff.wake(Provider::Claude, false, true);
+        assert!(backoff.due(0));
+        assert_eq!(backoff.rate_limited_polls, 2);
+
+        let mut backoff = limited();
+        backoff.wake(Provider::Claude, true, true);
+        assert!(backoff.due(0));
+        assert_eq!(backoff.rate_limited_polls, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_poll_never_changes_the_interval() {
+        let notify = Notify::new();
+        for secs in [0, 40, 90] {
+            let start = tokio::time::Instant::now();
+            let hidden = tokio::time::sleep(Duration::from_secs(secs));
+            assert!(!wait_or_refresh(&notify, hidden).await);
+            let waited = start.elapsed();
+            assert!(
+                waited >= POLL_INTERVAL && waited < POLL_INTERVAL + Duration::from_secs(1),
+                "{secs}s poll: waited {waited:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_interrupts_a_hidden_poll_and_the_sleep_after_it() {
+        for hidden_secs in [5, 30] {
+            let notify = Notify::new();
+            let start = tokio::time::Instant::now();
+            let (woken, ()) = tokio::join!(
+                wait_or_refresh(
+                    &notify,
+                    tokio::time::sleep(Duration::from_secs(hidden_secs))
+                ),
+                async {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    notify.notify_one();
+                }
+            );
+            assert!(woken);
+            assert!(start.elapsed() < Duration::from_secs(11));
+        }
+    }
+
+    #[test]
     fn failures_preserve_only_the_same_accounts_windows_and_never_record_them() {
         let mut previous = UsageSnapshot::ok(
             "codex-oauth",
@@ -433,7 +617,7 @@ mod tests {
                 window_seconds: Some(18000),
             }],
         );
-        previous.provider = crate::state::Provider::Codex;
+        previous.provider = Provider::Codex;
         previous.scope = "codex:a".into();
         let mut failed = crate::codex::error("expired".into(), Some("codex:a"));
         retain_previous(&mut failed, &previous);

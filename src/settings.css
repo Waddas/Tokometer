@@ -561,6 +561,14 @@ h2 {
   grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 
+.limits.indent {
+  margin-left: 23px;
+}
+
+.limits[hidden] {
+  display: none;
+}
+
 .days label,
 .limits label {
   position: relative;
