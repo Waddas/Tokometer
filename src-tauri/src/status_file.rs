@@ -1,18 +1,19 @@
-//! Usage status for coding sessions: a small, versioned JSON file written next
-//! to state.json after every published poll. The Claude Code plugin in
-//! `plugin/` reads it, so its field names and pretty-printed layout (one
-//! top-level scalar per line) are a contract with
-//! `plugin/scripts/tokometer-usage.sh`.
+//! Usage status for coding sessions and other apps: a small, versioned JSON
+//! file per provider, written next to state.json. The provider the widget
+//! shows is written after each poll, the other only after a successful one, so
+//! readers must go by `observedAt` for age. The Claude Code plugin in `plugin/`
+//! reads Claude's, so its field names and pretty-printed layout (one top-level
+//! scalar per line) are a contract with `plugin/scripts/tokometer-usage.sh`.
 
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 use crate::history::Sample;
+use crate::state::Provider;
 use crate::usage::{LimitWindow, UsageSnapshot, ID_SESSION};
 
 pub const VERSION: u32 = 1;
-const FILE_NAME: &str = "usage-status.json";
 
 /// Any window at or above this is critical.
 const CRITICAL_PCT: f64 = 95.0;
@@ -58,8 +59,8 @@ pub struct WindowStatus {
 #[serde(rename_all = "camelCase")]
 pub struct StatusFile {
     pub version: u32,
-    pub provider: &'static str,
-    /// "ok" | "error", from the latest poll.
+    pub provider: Provider,
+    /// "ok" | "error", from the latest poll written.
     pub status: String,
     /// Unix epoch seconds of the latest successful reading the windows reflect.
     pub observed_at: i64,
@@ -223,7 +224,7 @@ pub fn build(snapshot: &UsageSnapshot, samples: &[Sample], now: i64) -> StatusFi
     };
     StatusFile {
         version: VERSION,
-        provider: snapshot.provider.id(),
+        provider: snapshot.provider,
         status: snapshot.status.clone(),
         observed_at: observed_ms / 1000,
         level,
@@ -232,15 +233,46 @@ pub fn build(snapshot: &UsageSnapshot, samples: &[Sample], now: i64) -> StatusFi
     }
 }
 
-fn path(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join(FILE_NAME))
+fn file_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "usage-status.json",
+        Provider::Codex => "usage-status-codex.json",
+    }
+}
+
+fn path(app: &AppHandle, provider: Provider) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    Some(dir.join(file_name(provider)))
 }
 
 pub fn write(app: &AppHandle, status: &StatusFile) {
-    let Some(path) = path(app) else { return };
+    let Some(path) = path(app, status.provider) else {
+        return;
+    };
     if let Ok(json) = serde_json::to_string_pretty(status) {
         crate::state::write_atomic(&path, &json);
     }
+}
+
+/// For a provider that is no longer set up on this computer.
+pub fn remove(app: &AppHandle, provider: Provider) {
+    if let Some(path) = path(app, provider) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Tokometer 1.7.0 and older wrote either provider to Claude's file; removes
+/// one that holds Codex's reading.
+pub fn remove_misnamed(app: &AppHandle) {
+    let text = path(app, Provider::Claude).and_then(|p| std::fs::read_to_string(p).ok());
+    if text.is_some_and(|t| names_provider(&t, Provider::Codex)) {
+        remove(app, Provider::Claude);
+    }
+}
+
+fn names_provider(json: &str, provider: Provider) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .is_ok_and(|v| v["provider"] == serde_json::json!(provider))
 }
 
 #[cfg(test)]
@@ -414,6 +446,21 @@ mod tests {
         assert_eq!(status.windows.len(), 1);
         assert_eq!(status.level, Level::Ok);
         assert!(!status.summary.contains("Fable"), "{}", status.summary);
+    }
+
+    #[test]
+    fn each_provider_has_a_file_of_its_own_that_names_it() {
+        assert_eq!(file_name(Provider::Claude), "usage-status.json");
+        assert_eq!(file_name(Provider::Codex), "usage-status-codex.json");
+        let mut snap = snapshot(vec![window("session", "5h", 23.0, HOUR_MS)]);
+        snap.provider = Provider::Codex;
+        let status = build(&snap, &[], NOW);
+        assert_eq!(status.summary, "Codex usage: 5h 23% (resets in 1h 0m).");
+        let json = serde_json::to_string_pretty(&status).unwrap();
+        assert!(json.lines().any(|l| l == "  \"provider\": \"codex\","));
+        assert!(names_provider(&json, Provider::Codex));
+        assert!(!names_provider(&json, Provider::Claude));
+        assert!(!names_provider("not json", Provider::Codex));
     }
 
     /// The plugin's shell script reads top-level scalars line by line.

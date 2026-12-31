@@ -26,6 +26,12 @@ impl Provider {
             Self::Codex => "Codex",
         }
     }
+    pub fn other(self) -> Self {
+        match self {
+            Self::Claude => Self::Codex,
+            Self::Codex => Self::Claude,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

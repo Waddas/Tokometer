@@ -60,7 +60,7 @@ Tokometer checks for updates on launch and daily thereafter. An indicator on the
 3. **Choose your view.** Set the layout, size, theme, and visible limits. Click the animated display to switch it to the usage graph.
 4. **Arrange the controls.** Under **Widget → Button positions**, choose a side for Tools and Providers independently.
 
-Only the selected provider makes usage requests, normally once a minute. History builds locally while Tokometer runs; a new installation starts without historical data.
+The selected provider is checked about once a minute, and the other detected provider every five minutes. History builds locally while Tokometer runs; a new installation starts without historical data.
 
 ### Provider detection
 
@@ -111,11 +111,11 @@ Claude Code sessions can read your current usage from Tokometer, so they can che
 
 The plugin adds a `usage` skill. Sessions use it when you ask about usage, before starting something large such as a fan-out of subagents, or whenever your `CLAUDE.md` asks them to watch usage. It reports each limit's percentage and reset time, whether the current pace runs out before the reset, and a level: warn at 80%, or from 50% when on pace to run out, critical at 95%. The forecast is a straight line from recent usage and does not skip days left out of your work days. Nothing is sent to a session unless it asks, so usage never interrupts or distracts a session's work.
 
-Tokometer writes `usage-status.json` next to its settings after every poll. The plugin ignores readings older than 20 minutes or for Codex, and needs nothing beyond the shell Claude Code already uses. Set `TOKOMETER_USAGE_FILE` to point it at a different file.
+Tokometer writes Claude's usage to `usage-status.json` next to its settings, and Codex's to `usage-status-codex.json`, in the same format, for other apps to read. Both are updated whichever provider the widget shows. Check `observedAt` for a reading's age: when the provider that isn't shown can't be read, its file keeps the last good reading. The plugin reads Claude's, ignores readings older than 20 minutes, and needs nothing beyond the shell Claude Code already uses. Set `TOKOMETER_USAGE_FILE` to point it at a different file.
 
 ## Data and privacy
 
-Tokometer reads existing credentials and sends usage requests directly to the selected provider. It does not require a separate Tokometer account or a hosted backend. Settings and usage history are stored locally.
+Tokometer reads existing credentials and sends usage requests directly to the providers. The one the widget shows is checked every minute; the other, when it is set up on this computer, every five minutes. It does not require a separate Tokometer account or a hosted backend. Settings and usage history are stored locally.
 
 ### Claude
 
@@ -123,7 +123,7 @@ Credentials are read fresh on each poll from the macOS login Keychain or Claude 
 
 The OAuth usage endpoint supplies usage and reset times. When it returns HTTP 429, automatic retries back off through 2, 4, 8, and 15 minutes, with jitter. Manual Refresh retries immediately.
 
-**Fallback usage probe is enabled by default.** If the usage endpoint fails, Tokometer can send a minimal Messages API request with a one-token output limit and read its rate-limit headers. This consumes a small amount of Claude usage and runs at most once every five minutes while the endpoint is failing. Disable **Fallback usage probe** in Settings if you want usage-endpoint requests only.
+**Fallback usage probe is enabled by default.** If the usage endpoint fails, Tokometer can send a minimal Messages API request with a one-token output limit and read its rate-limit headers. This consumes a small amount of Claude usage and runs at most once every five minutes while the endpoint is failing and the widget shows Claude. Disable **Fallback usage probe** in Settings if you want usage-endpoint requests only.
 
 ### Codex
 

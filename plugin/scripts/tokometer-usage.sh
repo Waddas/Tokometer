@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints the current Claude usage from Tokometer, for Claude Code sessions.
 #
-# Reads usage-status.json, which the Tokometer app writes after every poll
+# Reads usage-status.json, which the Tokometer app writes when it reads Claude
 # (src-tauri/src/status_file.rs). Plain POSIX sh with sed, so it needs no jq,
 # node or python; Claude Code runs it through bash, or Git Bash on Windows.
 
@@ -49,7 +49,7 @@ $(candidates)
 EOF
 
 if [ -z "$file" ]; then
-  echo "No current Claude usage from Tokometer. Tokometer may not be running, may be showing Codex, or has not read usage in the last $((MAX_AGE_S / 60)) minutes."
+  echo "No current Claude usage from Tokometer. Tokometer may not be running, may have no Claude login to read, or has not read usage in the last $((MAX_AGE_S / 60)) minutes."
   exit 0
 fi
 # Undo JSON escapes (\" and \\).
